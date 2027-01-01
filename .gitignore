@@ -1,0 +1,9 @@
+.build/
+build/
+DerivedData/
+*.xcodeproj/
+*.metallib
+*.air
+.DS_Store
+.swiftpm/
+Sources/SonicLensApp/Info*.plist
