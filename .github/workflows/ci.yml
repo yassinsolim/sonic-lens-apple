@@ -84,20 +84,28 @@ jobs:
           set -o pipefail
           xcodebuild build -project SonicLens.xcodeproj -scheme SonicLensApp_iOS -configuration Release \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ARCHS=arm64 | xcbeautify
-      - name: Launch both apps and take screenshots
+      # One app at a time: both redraw constantly, and the runner has few cores.
+      - name: Launch the macOS app and take a screenshot
+        timeout-minutes: 5
         run: |
           mkdir -p screenshots
           open "DerivedData/Build/Products/Release/SonicLens.app"
+          sleep 20
+          screencapture -x screenshots/mac.png
+          pkill -x SonicLens
+      - name: Launch the iOS app and take a screenshot
+        timeout-minutes: 15
+        run: |
           device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone 16"))][0].udid')
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" "DerivedData/Build/Products/Release-iphonesimulator/SonicLens.app"
           xcrun simctl launch "$device" io.github.yassinsolim.soniclens
-          sleep 30
+          sleep 20
           xcrun simctl io "$device" screenshot screenshots/iphone.png
-          pgrep -x "SonicLens"
-          screencapture -x screenshots/mac.png
+          xcrun simctl terminate "$device" io.github.yassinsolim.soniclens
           echo "SIMULATOR=$device" >> "$GITHUB_ENV"
       - name: UI tests in the iOS simulator
+        timeout-minutes: 25
         run: |
           set -o pipefail
           xcodebuild test -project SonicLens.xcodeproj -scheme SonicLensApp_iOS \
