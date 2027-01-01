@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Shaders, tests, GPU parity
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compile shaders for macOS and iOS (-Werror)
+        run: bash Scripts/build-metallib.sh
+      # Optimised, because the tests synthesise and analyse minutes of audio.
+      - name: Build
+        run: swift build -c release -Xswiftc -enable-testing -Xswiftc -warnings-as-errors
+      - name: Test
+        env:
+          SONIC_REQUIRE_GPU: "1"
+          SONIC_METALLIB: ${{ github.workspace }}/build/metallib/SonicLens-macosx.metallib
+        run: swift test -c release -Xswiftc -enable-testing -Xswiftc -warnings-as-errors
+      - name: GPU parity, kernels compiled at run time
+        run: |
+          set -o pipefail
+          .build/release/sonic-lens-cli verify --require-gpu | tee verify-source.txt
+      - name: GPU parity, precompiled metallib
+        run: |
+          set -o pipefail
+          .build/release/sonic-lens-cli verify --require-gpu --metallib build/metallib/SonicLens-macosx.metallib | tee verify-metallib.txt
+      - name: Analyze every preset
+        run: |
+          set -o pipefail
+          for preset in synthwave calibration pad antiphase chirp; do
+            .build/release/sonic-lens-cli analyze --preset $preset | tee -a analyze.txt
+            echo | tee -a analyze.txt
+          done
+      - name: Write the job summary
+        if: always()
+        run: |
+          {
+            echo "## GPU parity"
+            echo "The GPU is a virtual machine's. Parity is real; its timings say nothing about a physical device."
+            echo '```'; cat verify-source.txt verify-metallib.txt; echo '```'
+            echo "## Presets"
+            echo '```'; cat analyze.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: metallib
+          path: build/metallib/*.metallib
+
+  app:
+    name: macOS and iOS app
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Generate the Xcode project
+        run: |
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Build for macOS
+        run: |
+          set -o pipefail
+          xcodebuild build -project SonicLens.xcodeproj -scheme SonicLensApp_macOS -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO | xcbeautify
+      - name: Build for iOS
+        run: |
+          set -o pipefail
+          xcodebuild build -project SonicLens.xcodeproj -scheme SonicLensApp_iOS -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO | xcbeautify
+      - name: Build for the iOS simulator
+        run: |
+          set -o pipefail
+          xcodebuild build -project SonicLens.xcodeproj -scheme SonicLensApp_iOS -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ARCHS=arm64 | xcbeautify
+      - name: Launch both apps and take screenshots
+        run: |
+          mkdir -p screenshots
+          open "DerivedData/Build/Products/Release/SonicLens.app"
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone 16"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "DerivedData/Build/Products/Release-iphonesimulator/SonicLens.app"
+          xcrun simctl launch "$device" io.github.yassinsolim.soniclens
+          sleep 30
+          xcrun simctl io "$device" screenshot screenshots/iphone.png
+          pgrep -x "SonicLens"
+          screencapture -x screenshots/mac.png
+          echo "SIMULATOR=$device" >> "$GITHUB_ENV"
+      - name: UI tests in the iOS simulator
+        run: |
+          set -o pipefail
+          xcodebuild test -project SonicLens.xcodeproj -scheme SonicLensApp_iOS \
+            -destination "id=$SIMULATOR" -derivedDataPath DerivedData CODE_SIGN_IDENTITY=- ARCHS=arm64 | xcbeautify
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
